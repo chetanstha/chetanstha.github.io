@@ -1,0 +1,15 @@
+name = "portfolio-chat"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+# Comma-separated list of sites allowed to call this Worker.
+ALLOWED_ORIGINS = "https://cshrestha.com.np,https://www.cshrestha.com.np,https://chetanstha.github.io,http://localhost:3000"
+# Any model your key can use; the "-latest" aliases follow Google's newest release.
+GEMINI_MODEL = "gemini-flash-lite-latest"
+# Set to "false" to turn off Google Search grounding.
+ENABLE_WEB_SEARCH = "true"
+
+# The API key is a secret, never stored here:
+#   local:      put GEMINI_API_KEY=... in worker/.dev.vars (gitignored)
+#   production: npx wrangler secret put GEMINI_API_KEY
