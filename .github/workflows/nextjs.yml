@@ -74,6 +74,10 @@ jobs:
           # URL of the deployed chat Worker (Settings → Secrets and variables →
           # Actions → Variables → CHAT_API_URL). If unset, the chat runs in offline mode.
           NEXT_PUBLIC_CHAT_API_URL: ${{ vars.CHAT_API_URL }}
+          # Direct mode (used only when CHAT_API_URL is empty): the browser calls Gemini
+          # itself. The key from this secret ends up in the public site JavaScript, so
+          # restrict it to your domain in Google Cloud Console.
+          NEXT_PUBLIC_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

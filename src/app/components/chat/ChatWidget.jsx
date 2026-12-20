@@ -13,8 +13,16 @@ import { SparkleIcon } from "../ui/icons";
 import Markdown from "./Markdown";
 import { offlineAnswer } from "./offline";
 import { profile } from "../../data/profile";
+import { callGemini, readGeminiStream } from "../../data/assistant";
 
+// Backends, in order of preference:
+//  1. NEXT_PUBLIC_CHAT_API_URL: the Cloudflare Worker (key stays secret)
+//  2. NEXT_PUBLIC_GEMINI_API_KEY: call Gemini straight from the browser (key is public!)
+//  3. neither: offline answers from the resume data
 const API_URL = (process.env.NEXT_PUBLIC_CHAT_API_URL || "").replace(/\/$/, "");
+const DIRECT_KEY = API_URL ? "" : process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
+const DIRECT_MODEL = process.env.NEXT_PUBLIC_GEMINI_MODEL || undefined;
+const HAS_AI = Boolean(API_URL || DIRECT_KEY);
 const STORAGE_KEY = "chat-history-v1";
 const MAX_HISTORY = 12;
 
@@ -35,7 +43,7 @@ export default function ChatWidget() {
   const [messages, setMessages] = useState([greeting]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState(API_URL ? "ai" : "offline");
+  const [mode, setMode] = useState(HAS_AI ? "ai" : "offline");
   const abortRef = useRef(null);
   const scrollRef = useRef(null);
   const inputRef = useRef(null);
@@ -78,7 +86,7 @@ export default function ChatWidget() {
       setMessages([...history, { role: "assistant", content: "", pending: true }]);
       setBusy(true);
 
-      if (!API_URL) {
+      if (!HAS_AI) {
         await new Promise((r) => setTimeout(r, 350));
         updateLast(() => ({ role: "assistant", content: offlineAnswer(q), offline: true }));
         setBusy(false);
@@ -95,43 +103,62 @@ export default function ChatWidget() {
         // the API expects the conversation to start with the user
         while (payload.length && payload[0].role !== "user") payload.shift();
 
-        const res = await fetch(`${API_URL}/chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ messages: payload }),
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) {
-          const err = await res.json().catch(() => ({}));
-          throw Object.assign(new Error(err.error || `HTTP ${res.status}`), { status: res.status });
-        }
-        setMode("ai");
+        const apply = (data) => {
+          if (data.type === "meta") updateLast((m) => ({ ...m, webSearch: data.webSearch }));
+          else if (data.type === "text") updateLast((m) => ({ ...m, content: m.content + data.text }));
+          else if (data.type === "sources")
+            updateLast((m) => ({ ...m, sources: data.sources, queries: data.queries, searchEntryPoint: data.searchEntryPoint }));
+          else if (data.type === "error")
+            updateLast((m) => ({ ...m, content: m.content || data.message, error: !m.content }));
+        };
 
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          let idx;
-          while ((idx = buf.indexOf("\n\n")) >= 0) {
-            const evt = buf.slice(0, idx);
-            buf = buf.slice(idx + 2);
-            const line = evt.split("\n").find((l) => l.startsWith("data:"));
-            if (!line) continue;
-            let data;
-            try {
-              data = JSON.parse(line.slice(5));
-            } catch {
-              continue;
+        if (DIRECT_KEY) {
+          // direct mode: browser -> Gemini
+          const { res, webSearch } = await callGemini({
+            apiKey: DIRECT_KEY,
+            model: DIRECT_MODEL,
+            messages: payload,
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) {
+            throw Object.assign(new Error(res.status === 429 ? "The AI is busy right now. Please try again shortly." : `HTTP ${res.status}`), {
+              status: res.status === 429 ? 429 : 502,
+            });
+          }
+          setMode("ai");
+          apply({ type: "meta", webSearch });
+          await readGeminiStream(res.body, apply);
+        } else {
+          // Worker mode: browser -> Cloudflare Worker -> Gemini
+          const res = await fetch(`${API_URL}/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messages: payload }),
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) {
+            const err = await res.json().catch(() => ({}));
+            throw Object.assign(new Error(err.error || `HTTP ${res.status}`), { status: res.status });
+          }
+          setMode("ai");
+
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          let buf = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let idx;
+            while ((idx = buf.indexOf("\n\n")) >= 0) {
+              const evt = buf.slice(0, idx);
+              buf = buf.slice(idx + 2);
+              const line = evt.split("\n").find((l) => l.startsWith("data:"));
+              if (!line) continue;
+              try {
+                apply(JSON.parse(line.slice(5)));
+              } catch {}
             }
-            if (data.type === "meta") updateLast((m) => ({ ...m, webSearch: data.webSearch }));
-            else if (data.type === "text") updateLast((m) => ({ ...m, content: m.content + data.text }));
-            else if (data.type === "sources")
-              updateLast((m) => ({ ...m, sources: data.sources, queries: data.queries, searchEntryPoint: data.searchEntryPoint }));
-            else if (data.type === "error")
-              updateLast((m) => ({ ...m, content: m.content || data.message, error: !m.content }));
           }
         }
         updateLast((m) => ({ ...m, pending: false, content: m.content || "Sorry, I didn't get a response. Please try again." }));
@@ -139,7 +166,7 @@ export default function ChatWidget() {
         if (err.name === "AbortError") {
           updateLast((m) => ({ ...m, pending: false, content: m.content || "_Stopped._" }));
         } else if (err.status && err.status !== 502) {
-          // a real answer from the Worker (rate limit, validation): show it
+          // a real answer from the backend (rate limit, validation): show it
           updateLast(() => ({ role: "assistant", content: err.message, error: true }));
         } else {
           // network failure or AI unavailable: answer from the resume instead
