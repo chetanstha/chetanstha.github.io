@@ -7,7 +7,6 @@ import {
   ArrowPathIcon,
   GlobeAltIcon,
   StopIcon,
-  DocumentTextIcon,
 } from "@heroicons/react/24/outline";
 import { SparkleIcon } from "../ui/icons";
 import Markdown from "./Markdown";
@@ -384,11 +383,6 @@ function Message({ m }) {
         )}
         {!isUser && m.searchEntryPoint && <SearchSuggestions html={m.searchEntryPoint} />}
 
-        {!isUser && !m.pending && (m.offline || (m.webSearch === false && !m.sources?.length)) && !m.error && m.content && (
-          <p className="mt-2 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
-            <DocumentTextIcon className="h-3.5 w-3.5" /> Answered from resume data
-          </p>
-        )}
       </div>
     </div>
   );
