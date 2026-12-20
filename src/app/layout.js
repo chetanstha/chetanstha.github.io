@@ -32,6 +32,16 @@ export const metadata = {
   },
   twitter: { card: "summary", title: "Chetan Shrestha | AI/ML Engineer", description },
   robots: { index: true, follow: true },
+  // Versioned URLs so browsers drop any cached old favicon. Bump v= when the icon changes.
+  icons: {
+    icon: [
+      { url: "/favicon.ico?v=2", sizes: "48x48" },
+      { url: "/icon.png?v=2", type: "image/png", sizes: "512x512" },
+      { url: "/icon-192.png?v=2", type: "image/png", sizes: "192x192" },
+    ],
+    shortcut: "/favicon.ico?v=2",
+    apple: { url: "/apple-icon.png?v=2", sizes: "180x180" },
+  },
 };
 
 export const viewport = {
