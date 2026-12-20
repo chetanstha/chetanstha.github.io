@@ -1,10 +1,18 @@
 // Shared Gemini logic for the AI assistant. Used by both the Cloudflare
 // Worker (worker/src/index.js) and the browser's direct mode
 // (src/app/components/chat/ChatWidget.jsx), so both behave the same.
-import { buildKnowledgeBase, profile } from "./profile";
+import { buildKnowledgeBase, profile, publications } from "./profile";
 
 export const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 export const DEFAULT_MODEL = "gemini-flash-lite-latest";
+
+// Public pages about Chetan that the model may read with the URL context tool.
+export const PUBLIC_URLS = [
+  profile.website,
+  profile.github,
+  profile.linkedin,
+  ...publications.map((p) => `https://doi.org/${p.doi}`),
+];
 
 export const SYSTEM_PROMPT = `You are the AI assistant on ${profile.name}'s portfolio website (${profile.website}).
 Visitors are mostly recruiters, professors, collaborators and fellow engineers.
@@ -14,10 +22,12 @@ skills, education, awards and how to contact him) accurately, warmly and concise
 
 Rules:
 - The knowledge base below is the authoritative source. Prefer it over anything else.
-- You may use Google Search for public information about ${profile.name} (for example his publications,
-  GitHub ${profile.github} or LinkedIn) or to explain a technology he has used. Only attribute something
-  to him from the web when the result clearly refers to this same person (AI/ML, Jain University,
-  Genpact, University of Wyoming, Nepal). If unsure, say so.
+- When tools are available, you may look things up on the web: use Google Search for public information
+  about ${profile.name} or to explain a technology he has used, and read his public pages with the URL
+  tool when a question needs more than the knowledge base (for example "what repositories does he have on
+  GitHub?"). His public pages: ${PUBLIC_URLS.join(", ")}.
+  Only attribute something to him from the web when it clearly refers to this same person (AI/ML, Jain
+  University, Genpact, University of Wyoming, Nepal). If unsure, say so.
 - Never invent jobs, dates, grades, numbers or links. If something isn't known, say you don't have that
   detail and suggest emailing ${profile.email}.
 - Do not share his phone number or date of birth.
@@ -31,16 +41,45 @@ Rules:
 ${buildKnowledgeBase()}
 === END KNOWLEDGE BASE ===`;
 
-export function buildGeminiRequest(messages, withSearch) {
+// Tool tiers, most capable first. "search" needs Google Search grounding to be
+// enabled for the key (billing); "url" (URL context) works on the free tier.
+const TOOLSETS = {
+  search: [{ google_search: {} }, { url_context: {} }],
+  url: [{ url_context: {} }],
+  none: null,
+};
+
+// URL context only fetches links that appear in the conversation itself, so
+// relevant public pages are attached to the visitor's latest question.
+export function pickUrls(question) {
+  const q = question.toLowerCase();
+  const urls = new Set();
+  const doiUrls = publications.map((p) => `https://doi.org/${p.doi}`);
+  if (/github|repo|code|open[- ]source|project|built|commit/.test(q)) urls.add(profile.github);
+  if (/linkedin|endorse|recommendation|connections/.test(q)) urls.add(profile.linkedin);
+  if (/paper|publication|publish|research|doi|journal|cite|citation|abstract/.test(q)) doiUrls.forEach((u) => urls.add(u));
+  if (/\b(web|online|internet|latest|recent|search|google)\b/.test(q)) {
+    urls.add(profile.github);
+    urls.add(profile.linkedin);
+  }
+  return [...urls];
+}
+
+export function buildGeminiRequest(messages, tier = "none") {
+  const lastUser = messages.length - 1;
+  const urls = tier !== "none" && messages[lastUser]?.role === "user" ? pickUrls(messages[lastUser].content) : [];
   const body = {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-    contents: messages.map((m) => ({
+    contents: messages.map((m, i) => ({
       role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.content }],
+      parts:
+        i === lastUser && urls.length
+          ? [{ text: m.content }, { text: `[Context for the assistant: relevant public pages you can read: ${urls.join(" ")}]` }]
+          : [{ text: m.content }],
     })),
     generationConfig: { maxOutputTokens: 2048 },
   };
-  if (withSearch) body.tools = [{ google_search: {} }];
+  if (TOOLSETS[tier]) body.tools = TOOLSETS[tier];
   return body;
 }
 
@@ -48,23 +87,31 @@ export function geminiStreamUrl(model) {
   return `${GEMINI_API_BASE}/${model || DEFAULT_MODEL}:streamGenerateContent?alt=sse`;
 }
 
-// Calls Gemini, trying Google Search grounding first and falling back to
-// knowledge-base-only answers when grounding isn't allowed by the key's quota.
+// Remembers for a while that a tier was refused (quota/plan), so later
+// requests don't waste a round trip on it.
+const blockedUntil = { search: 0, url: 0 };
+const BLOCK_MS = 10 * 60 * 1000;
+
+// Calls Gemini with the most capable tools the key allows, falling back
+// search -> url -> none when a tier is refused with 400/403/429.
 export async function callGemini({ apiKey, model, messages, search = true, signal }) {
-  const go = (withSearch) =>
+  const go = (tier) =>
     fetch(geminiStreamUrl(model), {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify(buildGeminiRequest(messages, withSearch)),
+      body: JSON.stringify(buildGeminiRequest(messages, tier)),
       signal,
     });
-  let res = await go(search);
-  let webSearch = search;
-  if (!res.ok && search && [400, 403, 429].includes(res.status)) {
-    res = await go(false);
-    webSearch = false;
+  const now = Date.now();
+  const tiers = [search && "search", "url", "none"].filter((t) => t && (t === "none" || blockedUntil[t] <= now));
+  let res;
+  let tier;
+  for (tier of tiers) {
+    res = await go(tier);
+    if (res.ok || tier === "none" || ![400, 403, 429].includes(res.status)) break;
+    blockedUntil[tier] = Date.now() + BLOCK_MS;
   }
-  return { res, webSearch };
+  return { res, tier, webSearch: tier === "search" };
 }
 
 // Reads Gemini's SSE stream and emits the assistant's events:
@@ -93,6 +140,11 @@ export async function readGeminiStream(body, emit) {
     if (!cand) return;
     for (const part of cand.content?.parts || []) {
       if (part.text && !part.thought) emit({ type: "text", text: part.text });
+    }
+    for (const u of cand.urlContextMetadata?.urlMetadata || []) {
+      const uri = u.retrievedUrl || u.retrieved_url;
+      const status = u.urlRetrievalStatus || u.url_retrieval_status || "";
+      if (uri && status.endsWith("SUCCESS")) sources.set(uri, { title: uri.replace(/^https?:\/\/(www\.)?/, ""), uri });
     }
     const g = cand.groundingMetadata;
     if (g) {

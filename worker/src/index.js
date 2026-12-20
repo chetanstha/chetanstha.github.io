@@ -99,7 +99,7 @@ export default {
     if (problem) return json({ error: problem }, 400, cors);
 
     const model = env.GEMINI_MODEL || DEFAULT_MODEL;
-    const { res, webSearch } = await callGemini({
+    const { res, webSearch, tier } = await callGemini({
       apiKey: env.GEMINI_API_KEY,
       model,
       messages: body.messages,
@@ -116,7 +116,7 @@ export default {
     }
 
     const { readable, writable } = new TransformStream();
-    ctx.waitUntil(pump(res, writable.getWriter(), { webSearch, model }));
+    ctx.waitUntil(pump(res, writable.getWriter(), { webSearch, tools: tier, model }));
     return new Response(readable, {
       headers: {
         ...cors,

@@ -16,7 +16,7 @@ function inline(text, keyBase) {
   const parts = text.split(INLINE).filter((p) => p !== "");
   return parts.map((p, i) => {
     const key = `${keyBase}-${i}`;
-    if (p.startsWith("**") && p.endsWith("**")) return <strong key={key}>{p.slice(2, -2)}</strong>;
+    if (p.startsWith("**") && p.endsWith("**")) return <strong key={key}>{inline(p.slice(2, -2), key)}</strong>;
     if (p.startsWith("`") && p.endsWith("`")) return <code key={key}>{p.slice(1, -1)}</code>;
     const link = p.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
     if (link) {
@@ -41,7 +41,7 @@ function inline(text, keyBase) {
         </Fragment>
       );
     }
-    if (p.length > 2 && p.startsWith("*") && p.endsWith("*")) return <em key={key}>{p.slice(1, -1)}</em>;
+    if (p.length > 2 && p.startsWith("*") && p.endsWith("*")) return <em key={key}>{inline(p.slice(1, -1), key)}</em>;
     return <Fragment key={key}>{p}</Fragment>;
   });
 }
